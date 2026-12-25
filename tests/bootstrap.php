@@ -86,12 +86,16 @@ if ( ! class_exists( 'WP_Error' ) ) {
 		 */
 		private $message;
 
+		/** @var string */
+		private $code;
+
 		/**
 		 * @param string $code    Code.
 		 * @param string $message Message.
 		 * @param mixed  $data    Data.
 		 */
 		public function __construct( $code = '', $message = '', $data = '' ) {
+			$this->code    = (string) $code;
 			$this->message = (string) $message;
 		}
 
@@ -106,7 +110,7 @@ if ( ! class_exists( 'WP_Error' ) ) {
 		 * @return string
 		 */
 		public function get_error_code() {
-			return '';
+			return $this->code;
 		}
 	}
 }
@@ -231,6 +235,8 @@ if ( ! class_exists( 'SI_Controller' ) ) {
 	 * Test double for SI_Controller.
 	 */
 	class SI_Controller {
+		const MESSAGE_STATUS_INFO  = 'info';
+		const MESSAGE_STATUS_ERROR = 'error';
 	}
 }
 
