@@ -439,11 +439,14 @@ class Chip_Sprout_Invoices_Listener {
 		$purchase_id      = $invoice->get_post_meta( SI_Chip_EC::PURCHASE_ID_META );
 		$recorded_payment = $purchase_id ? SI_Chip_EC::find_payment_for_purchase( $purchase_id ) : false;
 
-		if ( ! is_a( $recorded_payment, 'SI_Payment' ) && method_exists( $invoice, 'get_payments' ) ) {
+		if ( $recorded_payment && ! $this->is_active_payment( $recorded_payment ) ) {
+			$recorded_payment = false;
+		}
+
+		if ( ! $this->is_active_payment( $recorded_payment ) && method_exists( $invoice, 'get_payments' ) ) {
 			foreach ( (array) $invoice->get_payments() as $payment_id ) {
 				$candidate = SI_Payment::get_instance( $payment_id );
-				if ( is_a( $candidate, 'SI_Payment' )
-					&& method_exists( $candidate, 'get_payment_method' )
+				if ( $this->is_active_payment( $candidate )
 					&& SI_Chip_EC::PAYMENT_METHOD === $candidate->get_payment_method() ) {
 					$recorded_payment = $candidate;
 					break;
@@ -473,6 +476,28 @@ class Chip_Sprout_Invoices_Listener {
 		}
 
 		SI_Controller::set_message( $message[0], $message[1] );
+	}
+
+	/**
+	 * Whether a payment is complete or authorized (not refunded/voided).
+	 *
+	 * @param mixed $payment Payment candidate.
+	 * @return bool
+	 */
+	private function is_active_payment( $payment ) {
+		if ( ! is_a( $payment, 'SI_Payment' ) ) {
+			return false;
+		}
+
+		if ( ! method_exists( $payment, 'get_status' ) ) {
+			return true;
+		}
+
+		return in_array(
+			$payment->get_status(),
+			array( SI_Payment::STATUS_COMPLETE, SI_Payment::STATUS_AUTHORIZED ),
+			true
+		);
 	}
 
 	/**

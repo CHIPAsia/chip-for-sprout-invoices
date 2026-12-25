@@ -136,6 +136,7 @@ class Chip_Sprout_Invoices_Refund {
 
 		$refund_marker   = 'si_chip_refund_pending_' . $payment->get_id();
 		$refund_meta_key = '_chip_refund_pending';
+		$refundable_meta = '_chip_refund_pending_refundable';
 		$api             = SI_Chip_EC::api();
 
 		$pending_since = (int) $payment->get_post_meta( $refund_meta_key, true );
@@ -163,15 +164,32 @@ class Chip_Sprout_Invoices_Refund {
 
 			if ( 'refunded' === $current_status ) {
 				delete_post_meta( $payment->get_id(), $refund_meta_key );
+				delete_post_meta( $payment->get_id(), $refundable_meta );
 				delete_option( $refund_marker );
 				$payment->set_status( SI_Payment::STATUS_REFUND );
 
 				return __( 'This payment has already been refunded at CHIP.', 'chip-for-sprout-invoices' );
 			}
 
-			// The gateway reports neither pending_refund nor refunded, so the
-			// earlier attempt did not settle; allow a new refund.
+			// If the gateway reports another status, a pending attempt that
+			// actually moved money (refundable amount dropped) must still block.
+			$refundable_before = (int) $payment->get_post_meta( $refundable_meta, true );
+			$refundable_now    = isset( $current_purchase['refundable_amount'] )
+				? (int) $current_purchase['refundable_amount']
+				: null;
+
+			if ( $refundable_before > 0 && null !== $refundable_now && $refundable_now < $refundable_before ) {
+				return new WP_Error(
+					'si_chip_refund_in_progress',
+					__( 'A refund for this payment is already in progress.', 'chip-for-sprout-invoices' )
+				);
+			}
+
+			// The gateway reports neither pending_refund nor refunded and the
+			// refundable amount did not drop, so the earlier attempt did not
+			// settle; allow a new refund.
 			delete_post_meta( $payment->get_id(), $refund_meta_key );
+			delete_post_meta( $payment->get_id(), $refundable_meta );
 			delete_option( $refund_marker );
 		}
 
@@ -237,8 +255,19 @@ class Chip_Sprout_Invoices_Refund {
 			$started = (int) get_option( $refund_marker );
 
 			if ( $started > 0 && ( $marker_now - $started ) > 15 * MINUTE_IN_SECONDS ) {
-				delete_option( $refund_marker );
-				$claimed = add_option( $refund_marker, $marker_now, '', 'no' );
+				global $wpdb;
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+				$deleted = $wpdb->query(
+					$wpdb->prepare(
+						"DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s",
+						$refund_marker,
+						(string) $started
+					)
+				);
+
+				if ( $deleted ) {
+					$claimed = add_option( $refund_marker, $marker_now, '', 'no' );
+				}
 			}
 		}
 
@@ -248,6 +277,8 @@ class Chip_Sprout_Invoices_Refund {
 				__( 'A refund for this payment is already in progress.', 'chip-for-sprout-invoices' )
 			);
 		}
+
+		$pending_refundable = isset( $purchase['refundable_amount'] ) ? (int) $purchase['refundable_amount'] : 0;
 
 		$result = $api->refund_payment( $purchase_id, $params );
 
@@ -260,6 +291,7 @@ class Chip_Sprout_Invoices_Refund {
 				// the refund; keep the pending marker and reconcile against the
 				// purchase status before allowing another attempt.
 				update_post_meta( $payment->get_id(), $refund_meta_key, time() );
+				update_post_meta( $payment->get_id(), $refundable_meta, $pending_refundable );
 			} else {
 				delete_option( $refund_marker );
 			}
@@ -284,6 +316,7 @@ class Chip_Sprout_Invoices_Refund {
 
 		if ( 'pending_refund' === $refund_status ) {
 			update_post_meta( $payment->get_id(), $refund_meta_key, time() );
+			update_post_meta( $payment->get_id(), $refundable_meta, $pending_refundable );
 
 			Chip_Sprout_Invoices_Helper::log(
 				'refund pending at the acquirer',
@@ -300,6 +333,7 @@ class Chip_Sprout_Invoices_Refund {
 
 		delete_option( $refund_marker );
 		delete_post_meta( $payment->get_id(), $refund_meta_key );
+		delete_post_meta( $payment->get_id(), $refundable_meta );
 
 		$payment->set_status( SI_Payment::STATUS_REFUND );
 		$payment->set_data(
