@@ -179,9 +179,19 @@ class Chip_Sprout_Invoices_Refund {
 				: null;
 
 			if ( $refundable_before > 0 && null !== $refundable_now && $refundable_now < $refundable_before ) {
+				if ( 0 === $refundable_now ) {
+					delete_post_meta( $payment->get_id(), $refund_meta_key );
+					delete_post_meta( $payment->get_id(), $refundable_meta );
+					delete_option( $refund_marker );
+					$payment->set_status( SI_Payment::STATUS_REFUND );
+
+					return __( 'This payment has been refunded at CHIP.', 'chip-for-sprout-invoices' );
+				}
+
 				return new WP_Error(
 					'si_chip_refund_in_progress',
-					__( 'A refund for this payment is already in progress.', 'chip-for-sprout-invoices' )
+					__( 'A refund for this payment is still in progress.', 'chip-for-sprout-invoices' )
+						. ' ' . __( 'Check the CHIP dashboard before retrying.', 'chip-for-sprout-invoices' )
 				);
 			}
 
@@ -249,7 +259,7 @@ class Chip_Sprout_Invoices_Refund {
 		}
 
 		$marker_now = time();
-		$claimed    = add_option( $refund_marker, $marker_now, '', 'no' );
+		$claimed    = self::claim_refund_marker( $refund_marker, $marker_now );
 
 		if ( ! $claimed ) {
 			$started = (int) get_option( $refund_marker );
@@ -266,7 +276,8 @@ class Chip_Sprout_Invoices_Refund {
 				);
 
 				if ( $deleted ) {
-					$claimed = add_option( $refund_marker, $marker_now, '', 'no' );
+					wp_cache_delete( $refund_marker, 'options' );
+					$claimed = self::claim_refund_marker( $refund_marker, $marker_now );
 				}
 			}
 		}
@@ -369,5 +380,32 @@ class Chip_Sprout_Invoices_Refund {
 			__( 'Refunded %s at CHIP.', 'chip-for-sprout-invoices' ),
 			sa_get_formatted_money( Chip_Sprout_Invoices_Helper::from_minor_units( $amount ) )
 		);
+	}
+
+	/**
+	 * Atomically inserts the refund marker using a plain INSERT IGNORE.
+	 *
+	 * WordPress add_option() is not a reliable lock: it falls back to INSERT ... ON
+	 * DUPLICATE KEY UPDATE and returns success when another request inserted
+	 * the option in between.
+	 *
+	 * @param string $marker Option name.
+	 * @param int    $now    Claim timestamp.
+	 * @return bool True when this request inserted the marker.
+	 */
+	private static function claim_refund_marker( $marker, $now ) {
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+		$inserted = $wpdb->query(
+			$wpdb->prepare(
+				"INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')",
+				$marker,
+				(string) $now
+			)
+		);
+
+		wp_cache_delete( $marker, 'options' );
+
+		return 1 === (int) $inserted;
 	}
 }

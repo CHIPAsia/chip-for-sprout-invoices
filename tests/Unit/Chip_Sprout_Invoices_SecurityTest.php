@@ -79,6 +79,57 @@ class Fake_Security_Payment extends SI_Payment {
 }
 
 /**
+ * Minimal wpdb double for the refund marker option queries.
+ */
+class Fake_Options_WPDB {
+
+	/** @var string */
+	public $options = 'wp_options';
+
+	/** @var array */
+	private $args = array();
+
+	/**
+	 * @param string $query Query.
+	 * @param mixed  ...$args Args.
+	 * @return string
+	 */
+	public function prepare( $query, ...$args ) {
+		$this->args = $args;
+		return $query;
+	}
+
+	/**
+	 * @param string $sql SQL.
+	 * @return int
+	 */
+	public function query( $sql ) {
+		$options = &$GLOBALS['sa_chip_test_options'];
+
+		if ( false !== strpos( $sql, 'INSERT IGNORE' ) ) {
+			$name  = (string) $this->args[0];
+			$value = (string) $this->args[1];
+			if ( array_key_exists( $name, $options ) ) {
+				return 0;
+			}
+			$options[ $name ] = $value;
+			return 1;
+		}
+
+		if ( false !== strpos( $sql, 'DELETE FROM' ) ) {
+			$name  = (string) $this->args[0];
+			$value = (string) $this->args[1];
+			if ( array_key_exists( $name, $options ) && (string) $options[ $name ] === $value ) {
+				unset( $options[ $name ] );
+				return 1;
+			}
+		}
+
+		return 0;
+	}
+}
+
+/**
  * @covers \Chip_Sprout_Invoices_Refund
  * @covers \Chip_Sprout_Invoices_Listener
  */
@@ -110,11 +161,15 @@ class Chip_Sprout_Invoices_SecurityTest extends TestCase {
 	public function setUp(): void {
 		parent::setUp();
 		WP_Mock::setUp();
-		$this->options             = array();
-		$this->refund_posts        = 0;
-		$this->purchase_status     = 'paid';
-		$this->refund_availability = 'all';
+		$GLOBALS['sa_chip_test_options']   = array();
+		$this->options                     =& $GLOBALS['sa_chip_test_options'];
+		$this->refund_posts                = 0;
+		$this->purchase_status             = 'paid';
+		$this->refund_availability         = 'all';
+		$GLOBALS['wpdb']                   = new Fake_Options_WPDB();
 		$GLOBALS['sa_chip_test_post_meta'] = array();
+
+		WP_Mock::userFunction( 'wp_cache_delete' )->andReturn( true );
 
 		WP_Mock::userFunction( 'sanitize_text_field' )->andReturnUsing(
 			static function ( $value ) {
@@ -169,7 +224,7 @@ class Chip_Sprout_Invoices_SecurityTest extends TestCase {
 	}
 
 	public function tearDown(): void {
-		unset( $GLOBALS['wpdb'], $GLOBALS['sa_chip_test_post_meta'] );
+		unset( $GLOBALS['wpdb'], $GLOBALS['sa_chip_test_post_meta'], $GLOBALS['sa_chip_test_options'] );
 		WP_Mock::tearDown();
 		parent::tearDown();
 	}
