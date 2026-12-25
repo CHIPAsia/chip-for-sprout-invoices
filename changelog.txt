@@ -1,5 +1,10 @@
 == Changelog ==
 
+= 1.1.3 2026-12-25 =
+* Security - A failed purchase-recording lock now returns false instead of recording a duplicate, and refunds fail closed when the gateway lookup fails or reports the payment not refundable.
+* Security - Refund requests now claim an atomic database marker, keep the marker on ambiguous failures, and reconcile a pending refund against the gateway before allowing another attempt.
+* Fixed - The return message now requires a recorded complete or authorized CHIP payment for a success message, and only shows the "nothing charged" notice when no payment exists.
+
 = 1.1.2 2026-09-24 =
 * Added - Documentation covering the currency formatting step MYR needs. Sprout Invoices ships USD/$ as its default and does not switch automatically for MYR, so a fresh install could render MYR amounts with a dollar sign.
 * Added - FAQ entries for the supported currency and for the dollar sign on an MYR invoice.
