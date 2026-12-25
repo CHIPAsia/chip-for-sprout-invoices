@@ -830,6 +830,8 @@ class SI_Chip_EC extends SI_Offsite_Processors {
 				'could not acquire the purchase lock',
 				array( 'payment_id' => $purchase_id )
 			);
+
+			return false;
 		}
 
 		try {

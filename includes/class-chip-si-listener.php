@@ -410,6 +410,11 @@ class Chip_Sprout_Invoices_Listener {
 	/**
 	 * Sets the message shown on the invoice the customer returns to.
 	 *
+	 * The redirect is an unauthenticated request, so the message is only set
+	 * when the invoice already has a recorded CHIP payment. This keeps a
+	 * crafted redirect from planting a "Payment received" banner for another
+	 * visitor of the same invoice.
+	 *
 	 * @param int    $invoice_id Invoice ID.
 	 * @param string $status     Status slug from the redirect.
 	 * @return void
@@ -418,6 +423,21 @@ class Chip_Sprout_Invoices_Listener {
 		$invoice = SI_Invoice::get_instance( $invoice_id );
 
 		if ( ! is_a( $invoice, 'SI_Invoice' ) ) {
+			return;
+		}
+
+		$purchase_id = $invoice->get_post_meta( SI_Chip_EC::PURCHASE_ID_META );
+		$payment     = $purchase_id ? SI_Chip_EC::find_payment_for_purchase( $purchase_id ) : false;
+
+		if ( ! is_a( $payment, 'SI_Payment' ) ) {
+			Chip_Sprout_Invoices_Helper::log(
+				'redirect return message skipped: no recorded payment',
+				array(
+					'invoice_id' => $invoice_id,
+					'status'     => $status,
+				)
+			);
+
 			return;
 		}
 

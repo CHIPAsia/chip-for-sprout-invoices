@@ -134,6 +134,15 @@ class Chip_Sprout_Invoices_Refund {
 			);
 		}
 
+		$refund_marker = 'si_chip_refund_pending_' . $payment->get_id();
+
+		if ( get_transient( $refund_marker ) ) {
+			return new WP_Error(
+				'si_chip_refund_in_progress',
+				__( 'A refund for this payment is already in progress.', 'chip-for-sprout-invoices' )
+			);
+		}
+
 		// The gateway decides whether a purchase can be refunded, and asking
 		// anyway earns an opaque `invalid enum for type Acquirer: None`. A
 		// purchase settled without an acquirer (marked as paid, or a direct
@@ -143,22 +152,27 @@ class Chip_Sprout_Invoices_Refund {
 		$api      = SI_Chip_EC::api();
 		$purchase = $api->get_payment( $purchase_id );
 
-		if ( is_array( $purchase ) ) {
-			$availability = isset( $purchase['refund_availability'] ) ? (string) $purchase['refund_availability'] : '';
+		if ( ! is_array( $purchase ) ) {
+			return new WP_Error(
+				'si_chip_refund_lookup_failed',
+				__( 'Could not read the payment from CHIP; no refund was sent.', 'chip-for-sprout-invoices' )
+			);
+		}
 
-			if ( '' !== $availability && 'all' !== $availability ) {
-				return new WP_Error(
-					'si_chip_not_refundable_here',
-					sprintf(
-						/* translators: %s: the gateway's refund availability value */
-						__(
-							'CHIP cannot refund this payment (refund availability: %s). Refund at the CHIP dashboard.',
-							'chip-for-sprout-invoices'
-						),
-						$availability
-					)
-				);
-			}
+		$availability = isset( $purchase['refund_availability'] ) ? (string) $purchase['refund_availability'] : '';
+
+		if ( 'all' !== $availability ) {
+			return new WP_Error(
+				'si_chip_not_refundable_here',
+				sprintf(
+					/* translators: %s: the gateway's refund availability value */
+					__(
+						'CHIP cannot refund this payment (refund availability: %s). Refund at the CHIP dashboard.',
+						'chip-for-sprout-invoices'
+					),
+					'' !== $availability ? $availability : __( 'unknown', 'chip-for-sprout-invoices' )
+				)
+			);
 		}
 
 		$paid_in_sen = Chip_Sprout_Invoices_Helper::to_minor_units( $payment->get_amount() );
@@ -185,10 +199,14 @@ class Chip_Sprout_Invoices_Refund {
 			$amount = $paid_in_sen;
 		}
 
+		set_transient( $refund_marker, time(), 15 * MINUTE_IN_SECONDS );
+
 		$api    = SI_Chip_EC::api();
 		$result = $api->refund_payment( $purchase_id, $params );
 
 		if ( ! is_array( $result ) ) {
+			delete_transient( $refund_marker );
+
 			Chip_Sprout_Invoices_Helper::log(
 				'refund failed',
 				array(
@@ -206,6 +224,8 @@ class Chip_Sprout_Invoices_Refund {
 		$refund_status = isset( $result['status'] ) ? sanitize_text_field( (string) $result['status'] ) : '';
 
 		if ( 'pending_refund' === $refund_status ) {
+			set_transient( $refund_marker, time(), 30 * MINUTE_IN_SECONDS );
+
 			Chip_Sprout_Invoices_Helper::log(
 				'refund pending at the acquirer',
 				array(
@@ -218,6 +238,8 @@ class Chip_Sprout_Invoices_Refund {
 			return __( 'CHIP accepted the refund and is waiting on the acquirer.', 'chip-for-sprout-invoices' )
 				. ' ' . __( 'The payment will show as refunded once it completes.', 'chip-for-sprout-invoices' );
 		}
+
+		delete_transient( $refund_marker );
 
 		$payment->set_status( SI_Payment::STATUS_REFUND );
 		$payment->set_data(
