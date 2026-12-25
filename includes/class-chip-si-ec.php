@@ -39,12 +39,21 @@ class SI_Chip_EC extends SI_Offsite_Processors {
 	const PURCHASE_ID_META = '_chip_purchase_id';
 
 	/**
-	 * How long a request waits for the purchase lock before proceeding.
+	 * How long a request waits for the purchase lock before returning false.
 	 *
 	 * Long enough for a callback to finish writing its payment, short enough
-	 * that a stuck request cannot hold the checkout.
+	 * that a stuck request cannot hold the checkout. When the lock cannot be
+	 * acquired, purchase recording returns false and the request is left to a
+	 * later retry.
 	 */
 	const LOCK_TIMEOUT_SECONDS = 10;
+
+	/**
+	 * Whether the last record_purchase() failure was a transient lock failure.
+	 *
+	 * @var bool
+	 */
+	public static $last_record_transient_failure = false;
 
 	/**
 	 * Instance.
@@ -796,6 +805,8 @@ class SI_Chip_EC extends SI_Offsite_Processors {
 	 * @return SI_Payment|false
 	 */
 	public static function record_purchase( $purchase, $invoice = null ) {
+		self::$last_record_transient_failure = false;
+
 		if ( ! is_array( $purchase ) || empty( $purchase['id'] ) ) {
 			return false;
 		}
@@ -826,10 +837,14 @@ class SI_Chip_EC extends SI_Offsite_Processors {
 		$locked    = self::acquire_lock( $lock_name );
 
 		if ( ! $locked ) {
+			self::$last_record_transient_failure = true;
+
 			Chip_Sprout_Invoices_Helper::log(
 				'could not acquire the purchase lock',
 				array( 'payment_id' => $purchase_id )
 			);
+
+			return false;
 		}
 
 		try {

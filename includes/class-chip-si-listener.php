@@ -164,7 +164,17 @@ class Chip_Sprout_Invoices_Listener {
 			)
 		);
 
-		$this->process_purchase( $purchase );
+		$recorded = $this->process_purchase( $purchase );
+
+		if ( false === $recorded && SI_Chip_EC::$last_record_transient_failure ) {
+			Chip_Sprout_Invoices_Helper::log(
+				'callback deferred: transient purchase recording failure',
+				array( 'purchase_id' => $purchase['id'] )
+			);
+			status_header( 503 );
+			echo 'Retry';
+			exit;
+		}
 
 		status_header( 200 );
 		echo 'OK';
@@ -410,6 +420,11 @@ class Chip_Sprout_Invoices_Listener {
 	/**
 	 * Sets the message shown on the invoice the customer returns to.
 	 *
+	 * The success message is only set when the invoice already has a recorded
+	 * CHIP payment, so a crafted redirect cannot plant a "Payment received"
+	 * banner. Cancel/error notices are only set when no payment is recorded,
+	 * so they cannot claim "nothing was charged" for a paid invoice.
+	 *
 	 * @param int    $invoice_id Invoice ID.
 	 * @param string $status     Status slug from the redirect.
 	 * @return void
@@ -421,42 +436,119 @@ class Chip_Sprout_Invoices_Listener {
 			return;
 		}
 
-		$balance = (float) $invoice->get_balance();
+		$purchase_id      = $invoice->get_post_meta( SI_Chip_EC::PURCHASE_ID_META );
+		$recorded_payment = $purchase_id ? SI_Chip_EC::find_payment_for_purchase( $purchase_id ) : false;
 
-		if ( 'cancel' === $status ) {
-			SI_Controller::set_message(
-				__( 'You cancelled the payment. Nothing has been charged.', 'chip-for-sprout-invoices' ),
-				SI_Controller::MESSAGE_STATUS_INFO
-			);
+		if ( $recorded_payment && ! $this->is_active_payment( $recorded_payment ) ) {
+			$recorded_payment = false;
+		}
+
+		if ( ! $this->is_active_payment( $recorded_payment ) && method_exists( $invoice, 'get_payments' ) ) {
+			foreach ( (array) $invoice->get_payments() as $payment_id ) {
+				$candidate = SI_Payment::get_instance( $payment_id );
+				if ( $this->is_active_payment( $candidate )
+					&& SI_Chip_EC::PAYMENT_METHOD === $candidate->get_payment_method() ) {
+					$recorded_payment = $candidate;
+					break;
+				}
+			}
+		}
+
+		$has_recorded_payment = is_a( $recorded_payment, 'SI_Payment' );
+		$message              = $this->get_return_message(
+			$status,
+			$has_recorded_payment,
+			(float) $invoice->get_balance()
+		);
+
+		if ( null === $message ) {
+			if ( 'cancel' !== $status && 'error' !== $status ) {
+				Chip_Sprout_Invoices_Helper::log(
+					'redirect return message skipped: no recorded payment',
+					array(
+						'invoice_id' => $invoice_id,
+						'status'     => $status,
+					)
+				);
+			}
 
 			return;
+		}
+
+		SI_Controller::set_message( $message[0], $message[1] );
+	}
+
+	/**
+	 * Whether a payment is complete or authorized (not refunded/voided).
+	 *
+	 * @param mixed $payment Payment candidate.
+	 * @return bool
+	 */
+	private function is_active_payment( $payment ) {
+		if ( ! is_a( $payment, 'SI_Payment' ) ) {
+			return false;
+		}
+
+		if ( ! method_exists( $payment, 'get_status' ) ) {
+			return true;
+		}
+
+		return in_array(
+			$payment->get_status(),
+			array( SI_Payment::STATUS_COMPLETE, SI_Payment::STATUS_AUTHORIZED ),
+			true
+		);
+	}
+
+	/**
+	 * Resolves the notice for an unauthenticated redirect.
+	 *
+	 * @param string $status              Redirect status (paid, cancel, error).
+	 * @param bool   $has_recorded_payment Whether the invoice has a CHIP payment.
+	 * @param float  $balance             Invoice balance.
+	 * @return array{0:string,1:string}|null Message and status, or null for none.
+	 */
+	private function get_return_message( $status, $has_recorded_payment, $balance ) {
+		if ( 'cancel' === $status ) {
+			if ( $has_recorded_payment ) {
+				return null;
+			}
+
+			return array(
+				__( 'You cancelled the payment. Nothing has been charged.', 'chip-for-sprout-invoices' ),
+				SI_Controller::MESSAGE_STATUS_INFO,
+			);
 		}
 
 		if ( 'error' === $status ) {
-			SI_Controller::set_message(
-				__( 'The payment was not completed. Nothing has been charged.', 'chip-for-sprout-invoices' ),
-				SI_Controller::MESSAGE_STATUS_ERROR
-			);
+			if ( $has_recorded_payment ) {
+				return null;
+			}
 
-			return;
+			return array(
+				__( 'The payment was not completed. Nothing has been charged.', 'chip-for-sprout-invoices' ),
+				SI_Controller::MESSAGE_STATUS_ERROR,
+			);
+		}
+
+		if ( ! $has_recorded_payment ) {
+			return null;
 		}
 
 		if ( $balance < 0.01 ) {
-			SI_Controller::set_message(
+			return array(
 				__( 'Payment received & invoice paid!', 'chip-for-sprout-invoices' ),
-				SI_Controller::MESSAGE_STATUS_INFO
+				SI_Controller::MESSAGE_STATUS_INFO,
 			);
-
-			return;
 		}
 
-		SI_Controller::set_message(
+		return array(
 			sprintf(
 				/* translators: %s: the invoice balance that is still outstanding */
 				__( 'Payment received. Outstanding balance: %s', 'chip-for-sprout-invoices' ),
 				sa_get_formatted_money( $balance )
 			),
-			SI_Controller::MESSAGE_STATUS_INFO
+			SI_Controller::MESSAGE_STATUS_INFO,
 		);
 	}
 }

@@ -136,12 +136,11 @@ class Chip_Sprout_Invoices_MetadataTest extends PHPUnit\Framework\TestCase {
 			"Tested up to ({$tested}) is below Requires at least (" . $this->header_wp_floor() . ')'
 		);
 
-		// The end-to-end suite runs wordpress:7.1, so that is what is proven.
+		// wp.org Plugin Check requires the current version (7.2).
 		$this->assertSame(
-			'7.1',
+			'7.2',
 			$tested,
-			'the end-to-end environment runs WordPress 7.1; Tested up to must name the version '
-			. 'actually exercised, not an inherited number'
+			'readme.txt must declare the current supported WordPress version (7.2)'
 		);
 	}
 
