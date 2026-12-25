@@ -134,13 +134,45 @@ class Chip_Sprout_Invoices_Refund {
 			);
 		}
 
-		$refund_marker = 'si_chip_refund_pending_' . $payment->get_id();
+		$refund_marker   = 'si_chip_refund_pending_' . $payment->get_id();
+		$refund_meta_key = '_chip_refund_pending';
+		$api             = SI_Chip_EC::api();
 
-		if ( get_transient( $refund_marker ) ) {
-			return new WP_Error(
-				'si_chip_refund_in_progress',
-				__( 'A refund for this payment is already in progress.', 'chip-for-sprout-invoices' )
-			);
+		$pending_since = (int) $payment->get_post_meta( $refund_meta_key, true );
+
+		if ( $pending_since > 0 ) {
+			$current_purchase = $api->get_payment( $purchase_id );
+
+			if ( ! is_array( $current_purchase ) ) {
+				return new WP_Error(
+					'si_chip_refund_lookup_failed',
+					__( 'Could not read the payment from CHIP; no refund was sent.', 'chip-for-sprout-invoices' )
+				);
+			}
+
+			$current_status = isset( $current_purchase['status'] )
+				? sanitize_text_field( (string) $current_purchase['status'] )
+				: '';
+
+			if ( 'pending_refund' === $current_status ) {
+				return new WP_Error(
+					'si_chip_refund_in_progress',
+					__( 'A refund for this payment is already in progress.', 'chip-for-sprout-invoices' )
+				);
+			}
+
+			if ( 'refunded' === $current_status ) {
+				delete_post_meta( $payment->get_id(), $refund_meta_key );
+				delete_option( $refund_marker );
+				$payment->set_status( SI_Payment::STATUS_REFUND );
+
+				return __( 'This payment has already been refunded at CHIP.', 'chip-for-sprout-invoices' );
+			}
+
+			// The gateway reports neither pending_refund nor refunded, so the
+			// earlier attempt did not settle; allow a new refund.
+			delete_post_meta( $payment->get_id(), $refund_meta_key );
+			delete_option( $refund_marker );
 		}
 
 		// The gateway decides whether a purchase can be refunded, and asking
@@ -149,7 +181,6 @@ class Chip_Sprout_Invoices_Refund {
 		// debit that has not cleared) reports a refund_availability that is not
 		// `all`, and the merchant gets the real reason instead of a gateway
 		// error they cannot act on.
-		$api      = SI_Chip_EC::api();
 		$purchase = $api->get_payment( $purchase_id );
 
 		if ( ! is_array( $purchase ) ) {
@@ -199,13 +230,39 @@ class Chip_Sprout_Invoices_Refund {
 			$amount = $paid_in_sen;
 		}
 
-		set_transient( $refund_marker, time(), 15 * MINUTE_IN_SECONDS );
+		$marker_now = time();
+		$claimed    = add_option( $refund_marker, $marker_now, '', 'no' );
 
-		$api    = SI_Chip_EC::api();
+		if ( ! $claimed ) {
+			$started = (int) get_option( $refund_marker );
+
+			if ( $started > 0 && ( $marker_now - $started ) > 15 * MINUTE_IN_SECONDS ) {
+				delete_option( $refund_marker );
+				$claimed = add_option( $refund_marker, $marker_now, '', 'no' );
+			}
+		}
+
+		if ( ! $claimed ) {
+			return new WP_Error(
+				'si_chip_refund_in_progress',
+				__( 'A refund for this payment is already in progress.', 'chip-for-sprout-invoices' )
+			);
+		}
+
 		$result = $api->refund_payment( $purchase_id, $params );
 
 		if ( ! is_array( $result ) ) {
-			delete_transient( $refund_marker );
+			$response_code = (int) $api->get_last_response_code();
+			$ambiguous     = ( 0 === $response_code || $response_code >= 500 );
+
+			if ( $ambiguous ) {
+				// No response, a timeout or a 5xx can mean the gateway accepted
+				// the refund; keep the pending marker and reconcile against the
+				// purchase status before allowing another attempt.
+				update_post_meta( $payment->get_id(), $refund_meta_key, time() );
+			} else {
+				delete_option( $refund_marker );
+			}
 
 			Chip_Sprout_Invoices_Helper::log(
 				'refund failed',
@@ -220,11 +277,13 @@ class Chip_Sprout_Invoices_Refund {
 		}
 
 		// `pending_refund` means the acquirer has not finished yet. Recording
-		// the payment as refunded here would be a lie, so it is left alone.
+		// the payment as refunded here would be a lie, so it is left alone and
+		// the persistent pending marker blocks another refund until the
+		// gateway purchase reports refunded or the earlier attempt failed.
 		$refund_status = isset( $result['status'] ) ? sanitize_text_field( (string) $result['status'] ) : '';
 
 		if ( 'pending_refund' === $refund_status ) {
-			set_transient( $refund_marker, time(), 30 * MINUTE_IN_SECONDS );
+			update_post_meta( $payment->get_id(), $refund_meta_key, time() );
 
 			Chip_Sprout_Invoices_Helper::log(
 				'refund pending at the acquirer',
@@ -239,7 +298,8 @@ class Chip_Sprout_Invoices_Refund {
 				. ' ' . __( 'The payment will show as refunded once it completes.', 'chip-for-sprout-invoices' );
 		}
 
-		delete_transient( $refund_marker );
+		delete_option( $refund_marker );
+		delete_post_meta( $payment->get_id(), $refund_meta_key );
 
 		$payment->set_status( SI_Payment::STATUS_REFUND );
 		$payment->set_data(
